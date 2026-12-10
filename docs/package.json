@@ -1,0 +1,35 @@
+{
+  "name": "docs",
+  "version": "0.0.28",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync:openapi": "bun ./scripts/sync-openapi.ts",
+    "predev": "bun run sync:openapi",
+    "dev": "astro dev",
+    "start": "astro dev",
+    "prebuild": "bun run sync:openapi",
+    "build": "astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/markdown-remark": "^7.3.10",
+    "@astrojs/mdx": "^8.1.6",
+    "@astrojs/react": "^7.1.9",
+    "@scalar/api-reference": "^1.82.0",
+    "astro": "^7.4.13",
+    "fumadocs-core": "16.19.5",
+    "fumadocs-ui": "npm:@fumadocs/base-ui@16.19.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sharp": "^0.35.5",
+    "takumi-js": "^2.21.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.5"
+  }
+}
