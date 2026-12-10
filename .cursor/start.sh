@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Per-boot startup for the Teldrive Cloud Agent environment.
-# Brings up the local PostgreSQL 17 (pgroonga) cluster and ensures the
-# application database role exists. Idempotent and safe to re-run.
+# Brings up the local PostgreSQL 17 cluster and ensures the application
+# database role exists. Idempotent and safe to re-run. Teldrive v2 does not
+# use PGroonga; schema migrations still run automatically on server start.
 set -euo pipefail
 
 echo "==> Ensuring PostgreSQL 17 cluster is running"
