@@ -20,6 +20,7 @@ import UpIcon from "~icons/gravity-ui/chevron-up";
 import FolderIcon from "~icons/gravity-ui/folder";
 import GridIcon from "~icons/gravity-ui/layout-cells";
 import ListIcon from "~icons/gravity-ui/list-ul";
+import LockIcon from "~icons/gravity-ui/lock";
 import { FileTypeIcon } from "./file-type-icon";
 import { GridImage, supportsGridImage } from "./grid-image";
 
@@ -406,6 +407,16 @@ function SelectionCheckbox({ file, isVisible }: { file: FileEntry; isVisible: bo
   );
 }
 
+function EncryptionMark() {
+  const { t } = useAppLocale();
+  const label = t("info.encrypted");
+  return (
+    <span role="img" aria-label={label} title={label} className="inline-flex shrink-0 text-muted">
+      <LockIcon className="size-3.5" />
+    </span>
+  );
+}
+
 function GridFile({
   thumbnailWidth,
   imagePreviews,
@@ -452,12 +463,15 @@ function GridFile({
           <FileTypeIcon file={file} className="size-12" />
         )}
       </div>
-      <p
-        className="mt-2 line-clamp-2 shrink-0 text-sm leading-5 [overflow-wrap:anywhere]"
-        title={file.name}
-      >
-        {file.name}
-      </p>
+      <div className="mt-2 flex min-w-0 items-start gap-1.5">
+        <p
+          className="line-clamp-2 min-w-0 text-sm leading-5 [overflow-wrap:anywhere]"
+          title={file.name}
+        >
+          {file.name}
+        </p>
+        {file.encryption ? <EncryptionMark /> : null}
+      </div>
       {location && (
         <LocationButton
           location={location}
@@ -509,11 +523,14 @@ function ListFile({
           )}
         </div>
         <div className="min-w-0">
-          <span
-            className="block truncate text-sm font-medium group-hover:text-accent"
-            title={file.name}
-          >
-            {file.name}
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span
+              className="min-w-0 truncate text-sm font-medium group-hover:text-accent"
+              title={file.name}
+            >
+              {file.name}
+            </span>
+            {file.encryption ? <EncryptionMark /> : null}
           </span>
           {location ? (
             <LocationButton location={location} onPress={onOpenContainingFolder} />

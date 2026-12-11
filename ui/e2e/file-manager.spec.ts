@@ -859,6 +859,7 @@ test("React Aria file selection supports replacement, ranges, select all, and es
   await alpha.click();
   await expect(alpha).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: "Move", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "File info", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Rename", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Duplicate selected item" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
@@ -868,6 +869,7 @@ test("React Aria file selection supports replacement, ranges, select all, and es
   await expect(page.getByRole("button", { name: "Cut", exact: true })).toBeVisible();
   await beta.click({ modifiers: ["Shift"] });
   await expect(page.getByText("2 selected", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "File info", exact: true })).toBeHidden();
   await expect(page.getByRole("button", { name: "Rename", exact: true })).toBeHidden();
   await expect(page.getByRole("button", { name: "Duplicate selected item" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Move", exact: true })).toBeVisible();
@@ -891,6 +893,7 @@ test("selection action tooltips label every button on hover and keyboard focus",
     "Cut",
     "Copy",
     "Bookmark",
+    "File info",
     "Rename",
     "Share",
     "Download",
@@ -1328,9 +1331,7 @@ for (const policy of ["replace", "skip"] as const) {
     await page.getByRole("button", { name: /^Paste 1 clipboard item$/ }).click();
     const dialog = page.getByRole("dialog", { name: "Item already exists" });
     await expect(dialog).toContainText("Applies to all conflicts");
-    await expect(dialog).toContainText(
-      "Skipped files stay at the source",
-    );
+    await expect(dialog).toContainText("Skipped files stay at the source");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(page.getByRole("button", { name: /^Paste 1 clipboard item$/ })).toBeVisible();
     await page.getByRole("button", { name: /^Paste 1 clipboard item$/ }).click();
@@ -1657,4 +1658,71 @@ test.describe("compact file grid", () => {
     await expect(page.getByTestId("file-grid-preview")).toHaveCount(0);
     await expect(grid.getByRole("row").first()).toBeVisible();
   });
+});
+
+test("encrypted files show a lock and file info says yes or no", async ({ page, isMobile }) => {
+  await installFileApi(page);
+  const secretId = "44444444-4444-4444-8444-444444444444";
+  await page.route(/\/api\/v1\/files(?:\?.*)?$/, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({
+      json: {
+        items: [
+          file({
+            id: secretId,
+            name: "secret.txt",
+            kind: "file",
+            mimeType: "text/plain",
+            size: 64,
+            encryption: true,
+          }),
+          file({
+            id: alphaId,
+            name: "plain.txt",
+            kind: "file",
+            mimeType: "text/plain",
+            size: 32,
+          }),
+        ],
+      },
+    });
+  });
+
+  const selectRow = async (name: string) => {
+    const row = page.getByRole("row", { name, exact: true });
+    if (!isMobile) await row.hover();
+    await row.locator('[data-slot="checkbox-control"]').click();
+    return row;
+  };
+
+  await page.goto("/files?view=list");
+  const secret = page.getByRole("row", { name: "secret.txt", exact: true });
+  const plain = page.getByRole("row", { name: "plain.txt", exact: true });
+  await expect(secret.getByRole("img", { name: "Encrypted" })).toBeVisible();
+  await expect(plain.getByRole("img", { name: "Encrypted" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Grid view", exact: true }).click();
+  await expect(page).toHaveURL(/view=grid/);
+  const secretGrid = page.getByRole("row", { name: "secret.txt", exact: true });
+  const plainGrid = page.getByRole("row", { name: "plain.txt", exact: true });
+  await expect(secretGrid.getByRole("img", { name: "Encrypted" })).toBeVisible();
+  await expect(plainGrid.getByRole("img", { name: "Encrypted" })).toHaveCount(0);
+  await expect(secretGrid.locator('p[title="secret.txt"]')).toHaveCSS("-webkit-line-clamp", "2");
+
+  await selectRow("secret.txt");
+  await page.getByRole("button", { name: "File info", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Encrypted", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Yes", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("No", { exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  await selectRow("plain.txt");
+  await page.getByRole("button", { name: "File info", exact: true }).click();
+  const plainDialog = page.getByRole("dialog");
+  await expect(plainDialog.getByText("Encrypted", { exact: true })).toBeVisible();
+  await expect(plainDialog.getByText("No", { exact: true })).toBeVisible();
+  await expect(plainDialog.getByText("Yes", { exact: true })).toHaveCount(0);
 });

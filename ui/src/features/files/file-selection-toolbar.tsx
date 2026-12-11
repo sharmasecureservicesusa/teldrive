@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import { useAppLocale } from "@/lib/locale";
 import DownloadIcon from "~icons/gravity-ui/arrow-down-to-line";
 import BookmarkIcon from "~icons/gravity-ui/bookmark";
+import InfoIcon from "~icons/gravity-ui/circle-info";
 import CopyIcon from "~icons/gravity-ui/copy";
 import CopyLinkIcon from "~icons/gravity-ui/copy-arrow-right";
 import MoveIcon from "~icons/gravity-ui/folder-arrow-right";
@@ -32,6 +33,7 @@ export function FileSelectionToolbar({
   onBookmark,
   bookmarked = false,
   onRename,
+  onInfo,
   onShare,
   onDownload,
   onCopyDownloadLinks,
@@ -46,6 +48,7 @@ export function FileSelectionToolbar({
   onBookmark?: () => void;
   bookmarked?: boolean;
   onRename?: () => void;
+  onInfo?: () => void;
   onShare?: () => void;
   onDownload?: () => void;
   onCopyDownloadLinks?: () => void;
@@ -102,6 +105,18 @@ export function FileSelectionToolbar({
             onPress={onBookmark}
           >
             <BookmarkIcon className="size-4" />
+          </SelectionActionButton>
+        ) : null}
+        {singleSelectedFile && onInfo ? (
+          <SelectionActionButton
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("info.title")}
+            isDisabled={pending}
+            onPress={onInfo}
+          >
+            <InfoIcon className="size-4" />
           </SelectionActionButton>
         ) : null}
         {singleSelectedFile && onRename ? (

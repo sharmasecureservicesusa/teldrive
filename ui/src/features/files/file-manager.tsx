@@ -25,6 +25,7 @@ import CloseIcon from "~icons/gravity-ui/xmark";
 import { useFileClipboardStore } from "./clipboard-store";
 import { absoluteFileDownloadUrl, copyText, startFileDownload } from "./download";
 import { FileActionDialogs } from "./file-action-dialogs";
+import { FileInfoDialog } from "./file-info-dialog";
 import { useAppLocale } from "@/lib/locale";
 import { FileBrowser } from "./file-browser";
 import { FileSelectionToolbar } from "./file-selection-toolbar";
@@ -142,6 +143,7 @@ export function FileManagerPage({
   const operationLock = useRef(false);
   const [operationPending, setOperationPending] = useState(false);
   const [shareFile, setShareFile] = useState<FileEntry>();
+  const [infoFile, setInfoFile] = useState<FileEntry>();
   const [pasteConflictPane, setPasteConflictPane] = useState<PaneId>();
   const primaryUploadFilesTriggerRef = useRef<HTMLButtonElement>(null);
   const primaryUploadFolderTriggerRef = useRef<HTMLButtonElement>(null);
@@ -789,6 +791,7 @@ export function FileManagerPage({
           setRenameName(file.name);
           setActionError(undefined);
         }}
+        onInfo={() => setInfoFile(selectedFiles[0])}
         onShare={() => {
           setActivePane(pane);
           setShareFile(selectedFiles[0]);
@@ -1044,6 +1047,13 @@ export function FileManagerPage({
         open={backgroundUploadOpen}
         onOpenChange={setBackgroundUploadOpen}
         currentPath={activeLocation.path}
+      />
+
+      <FileInfoDialog
+        file={infoFile}
+        onOpenChange={(open) => {
+          if (!open) setInfoFile(undefined);
+        }}
       />
 
       <FileActionDialogs
