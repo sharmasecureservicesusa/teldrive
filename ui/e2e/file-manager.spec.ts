@@ -1331,7 +1331,9 @@ for (const policy of ["replace", "skip"] as const) {
     await page.getByRole("button", { name: /^Paste 1 clipboard item$/ }).click();
     const dialog = page.getByRole("dialog", { name: "Item already exists" });
     await expect(dialog).toContainText("Applies to all conflicts");
-    await expect(dialog).toContainText("Skipped files stay at the source");
+    await expect(dialog).toContainText(
+      "Skipped files stay at the source",
+    );
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(page.getByRole("button", { name: /^Paste 1 clipboard item$/ })).toBeVisible();
     await page.getByRole("button", { name: /^Paste 1 clipboard item$/ }).click();
@@ -1698,15 +1700,16 @@ test("encrypted files show a lock and file info says yes or no", async ({ page, 
   await page.goto("/files?view=list");
   const secret = page.getByRole("row", { name: "secret.txt", exact: true });
   const plain = page.getByRole("row", { name: "plain.txt", exact: true });
-  await expect(secret.getByRole("img", { name: "Encrypted" })).toBeVisible();
-  await expect(plain.getByRole("img", { name: "Encrypted" })).toHaveCount(0);
+  await expect(secret.getByTestId("encryption-indicator")).toBeVisible();
+  await expect(secret.getByTestId("encryption-indicator")).toHaveAttribute("title", "Encrypted");
+  await expect(plain.getByTestId("encryption-indicator")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Grid view", exact: true }).click();
   await expect(page).toHaveURL(/view=grid/);
   const secretGrid = page.getByRole("row", { name: "secret.txt", exact: true });
   const plainGrid = page.getByRole("row", { name: "plain.txt", exact: true });
-  await expect(secretGrid.getByRole("img", { name: "Encrypted" })).toBeVisible();
-  await expect(plainGrid.getByRole("img", { name: "Encrypted" })).toHaveCount(0);
+  await expect(secretGrid.getByTestId("encryption-indicator")).toBeVisible();
+  await expect(plainGrid.getByTestId("encryption-indicator")).toHaveCount(0);
   await expect(secretGrid.locator('p[title="secret.txt"]')).toHaveCSS("-webkit-line-clamp", "2");
 
   await selectRow("secret.txt");
