@@ -354,6 +354,15 @@ async function installApi(page: Page) {
               defaultQueue: "maintenance",
               recommendedCron: "*/5 * * * *",
             },
+            {
+              kind: "teldrive_rollup_folder_sizes",
+              label: "Folder size rollup",
+              description: "Recompute cumulative folder sizes for the whole drive.",
+              defaultId: "teldrive-folder-size-rollup",
+              defaultArgs: {},
+              defaultQueue: "maintenance",
+              recommendedCron: "0 * * * *",
+            },
           ],
         },
       });
@@ -677,6 +686,94 @@ test("thumbnail preferences persist, resize grid requests, and disable image fet
   expect(["320", "640"]).toContain(requested[0].searchParams.get("w"));
 });
 
+test("encrypted files show a lock indicator in list and grid views with preview status", async ({
+  page,
+}) => {
+  await installPreferencesApi(page);
+  const encrypted = {
+    ...activeFiles[1],
+    id: "77777777-7777-4777-8777-777777777777",
+    name: "encrypted.txt",
+    encryption: true,
+  };
+  const plain = {
+    ...activeFiles[1],
+    id: "88888888-8888-4888-8888-888888888888",
+    name: "plain.txt",
+    encryption: false,
+  };
+  await page.route("**/api/v1/files?*", (route) =>
+    route.fulfill({ json: { items: [encrypted, plain] } }),
+  );
+  await page.route("**/api/v1/files/*/content/*", (route) =>
+    route.fulfill({ contentType: "text/plain", body: "preview text" }),
+  );
+  await page.goto("/files");
+  const encryptedRow = page.getByRole("row", { name: "encrypted.txt", exact: true });
+  const plainRow = page.getByRole("row", { name: "plain.txt", exact: true });
+  await expect(encryptedRow).toBeVisible();
+  await expect(encryptedRow.getByTestId("encryption-indicator")).toBeVisible();
+  await expect(encryptedRow.getByTestId("encryption-indicator")).toHaveAttribute(
+    "title",
+    "Encrypted",
+  );
+  await expect(plainRow.getByTestId("encryption-indicator")).toHaveCount(0);
+
+  await page.goto("/files?view=grid");
+  await expect(
+    page
+      .getByRole("row", { name: "encrypted.txt", exact: true })
+      .getByTestId("encryption-indicator"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("row", { name: "plain.txt", exact: true }).getByTestId("encryption-indicator"),
+  ).toHaveCount(0);
+
+  await page.goto("/files");
+  await page.getByRole("row", { name: "encrypted.txt", exact: true }).dblclick();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Encrypted");
+  await expect(dialog.getByText(/Not encrypted/)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Close viewer", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole("row", { name: "plain.txt", exact: true }).dblclick();
+  await expect(page.getByRole("dialog")).toContainText("Not encrypted");
+});
+
+test("encryption indicator appearance setting defaults on and can be turned off", async ({
+  page,
+}) => {
+  const preferences = await installPreferencesApi(page);
+  await page.goto("/settings/appearance");
+  const toggle = page.getByRole("switch", { name: "Show encryption indicator", exact: true });
+  await expect(toggle).toBeChecked();
+
+  await page.goto("/files");
+  const row = page.getByRole("row", { name: "fixture.txt", exact: true });
+  await expect(row.getByTestId("encryption-indicator")).toBeVisible();
+  await expect(
+    page.getByRole("row", { name: "Documents", exact: true }).getByTestId("encryption-indicator"),
+  ).toHaveCount(0);
+
+  await page.goto("/settings/appearance");
+  await expect(toggle).toBeChecked();
+  await toggle.press("Space");
+  await expect.poll(() => preferences.current().files.showEncryptionIndicator).toBe(false);
+  expect(preferences.patches).toContainEqual({ files: { showEncryptionIndicator: false } });
+
+  await page.goto("/files");
+  await expect(row).toBeVisible();
+  await expect(page.getByTestId("encryption-indicator")).toHaveCount(0);
+
+  await page.goto("/settings/appearance");
+  await expect(toggle).not.toBeChecked();
+  await toggle.press("Space");
+  await expect.poll(() => preferences.current().files.showEncryptionIndicator).toBe(true);
+
+  await page.goto("/files");
+  await expect(row.getByTestId("encryption-indicator")).toBeVisible();
+});
+
 test("tasks uses RiverPro job data", async ({ page }) => {
   await page.goto("/tasks");
   await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
@@ -802,6 +899,33 @@ test("periodic jobs appears in settings with the editor", async ({ page }) => {
   await expect(page.locator("h1").filter({ hasText: "Periodic Jobs" })).toBeVisible();
   await page.getByRole("button", { name: "Add periodic job" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("periodic job template selection stays selected in the creator", async ({ page }) => {
+  await page.goto("/settings/periodic-jobs");
+  await page.getByRole("button", { name: "Add periodic job" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const jobId = dialog.getByRole("textbox", { name: /Job ID/ });
+  const kind = dialog.getByRole("textbox", { name: /Worker kind/ });
+  const cron = dialog.getByRole("textbox", { name: /Cron expression/ });
+  await expect(jobId).toHaveValue("teldrive-upload-cleanup");
+  await expect(kind).toHaveValue("teldrive_upload_cleanup");
+
+  await dialog.getByRole("button", { name: /Job template/ }).click();
+  await page.getByRole("option", { name: /Folder size rollup/ }).click();
+  await expect(jobId).toHaveValue("teldrive-folder-size-rollup");
+  await expect(kind).toHaveValue("teldrive_rollup_folder_sizes");
+  await expect(cron).toHaveValue("0 * * * *");
+  await expect(dialog.getByRole("button", { name: /Job template/ })).toContainText(
+    "Folder size rollup",
+  );
+
+  await dialog.getByRole("button", { name: /Job template/ }).click();
+  await page.getByRole("option", { name: /Upload cleanup/ }).click();
+  await expect(jobId).toHaveValue("teldrive-upload-cleanup");
+  await expect(kind).toHaveValue("teldrive_upload_cleanup");
+  await expect(cron).toHaveValue("*/5 * * * *");
 });
 
 test("periodic job controls are icon buttons with row-scoped pending state", async ({ page }) => {

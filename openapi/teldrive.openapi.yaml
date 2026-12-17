@@ -1691,6 +1691,7 @@ paths:
         - $ref: "#/components/parameters/FileListQuery.sort"
         - $ref: "#/components/parameters/FileListQuery.order"
         - $ref: "#/components/parameters/FileListQuery.bookmarked"
+        - $ref: "#/components/parameters/FileListQuery.encrypted"
       responses:
         "200":
           description: The request has succeeded.
@@ -6159,6 +6160,15 @@ components:
         type: boolean
         default: false
       explode: false
+    FileListQuery.encrypted:
+      name: encrypted
+      in: query
+      required: false
+      description: "Restrict results by encryption: true for encrypted items only,
+        false for non-encrypted items only. Absent returns both."
+      schema:
+        type: boolean
+      explode: false
     OptionalIfMatchHeader:
       name: If-Match
       in: header
@@ -6545,6 +6555,7 @@ components:
         - order
         - thumbnails
         - thumbnailWidth
+        - showEncryptionIndicator
       properties:
         sort:
           $ref: "#/components/schemas/FileBrowserSort"
@@ -6560,6 +6571,10 @@ components:
           maximum: 1024
           description: Standard-density image width; high-DPI images use twice this width.
             Default 208.
+        showEncryptionIndicator:
+          type: boolean
+          description: Show a lock icon next to encrypted files in list and grid views.
+            Enabled by default.
     ThemePreference:
       type: string
       enum:
@@ -6737,6 +6752,8 @@ components:
           format: int32
           minimum: 64
           maximum: 1024
+        showEncryptionIndicator:
+          type: boolean
     AppearancePreferencesUpdate:
       type: object
       properties:
