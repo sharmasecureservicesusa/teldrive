@@ -505,7 +505,10 @@ test("files renders, selects, previews, and exposes actions", async ({ page, isM
   await expect(page.getByRole("button", { name: "Download", exact: true })).toBeVisible();
   await file.dblclick();
   await expect(page.getByRole("heading", { name: "fixture.txt" })).toBeVisible();
-  await expect(page.getByText("fixture preview")).toBeVisible();
+  // Monaco is loaded on demand, and the first open can exceed the default expect timeout under parallel CI workers.
+  await expect(page.locator(".monaco-editor .view-lines")).toContainText("fixture preview", {
+    timeout: 45_000,
+  });
   expect(errors).toEqual([]);
 });
 
