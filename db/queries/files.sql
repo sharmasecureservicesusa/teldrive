@@ -247,33 +247,33 @@ WHERE user_id = sqlc.arg(user_id)
   AND status = 'active';
 
 -- name: ListFilesAdvanced :many
-WITH RECURSIVE scope_files AS (
-  SELECT root.id
-  FROM /* TEMPLATE: schema */files root
-  WHERE sqlc.arg(scope)::text IN ('drive', 'recursive')
-    AND sqlc.narg(scope_folder)::uuid IS NULL
-    AND root.user_id = sqlc.arg(user_id) AND root.parent_id IS NULL
-  UNION ALL
-  SELECT child.id
-  FROM /* TEMPLATE: schema */files child
-  JOIN /* TEMPLATE: schema */files selected ON selected.id = sqlc.narg(scope_folder)::uuid
+-- A search over the whole drive needs no walk: user_id already limits the rows.
+-- A folder search walks folders only, never every file below them.
+WITH RECURSIVE scope_folders AS (
+  SELECT selected.id
+  FROM /* TEMPLATE: schema */files selected
   WHERE sqlc.arg(scope)::text = 'recursive'
+    AND selected.id = sqlc.narg(scope_folder)::uuid
     AND selected.user_id = sqlc.arg(user_id)
     AND selected.kind = 'folder' AND selected.status = 'active'
-    AND child.parent_id = selected.id AND child.user_id = sqlc.arg(user_id)
   UNION ALL
   SELECT child.id
   FROM /* TEMPLATE: schema */files child
-  JOIN scope_files parent ON child.parent_id = parent.id
-  WHERE sqlc.arg(scope)::text IN ('drive', 'recursive')
-    AND child.user_id = sqlc.arg(user_id)
+  JOIN scope_folders parent ON child.parent_id = parent.id
+  WHERE child.user_id = sqlc.arg(user_id) AND child.kind = 'folder'
 )
 SELECT f.*
 FROM /* TEMPLATE: schema */files f
 WHERE f.user_id = sqlc.arg(user_id)
   AND (
     (sqlc.arg(scope)::text = 'folder' AND f.parent_id IS NOT DISTINCT FROM sqlc.narg(parent_id)::uuid)
-    OR (sqlc.arg(scope)::text <> 'folder' AND f.id IN (SELECT id FROM scope_files))
+    OR (
+      sqlc.arg(scope)::text <> 'folder'
+      AND (
+        sqlc.narg(scope_folder)::uuid IS NULL
+        OR f.parent_id IN (SELECT id FROM scope_folders)
+      )
+    )
     OR (
       sqlc.arg(status)::/* TEMPLATE: schema */file_status = 'trashed'
       AND sqlc.narg(parent_id)::uuid IS NULL
@@ -771,30 +771,36 @@ WHERE part.file_id = sqlc.arg(file_id)
 
 
 -- name: RollupFolderSizes :execrows
-WITH RECURSIVE folder_hierarchy AS (
-  SELECT id, id AS root_id
-  FROM /* TEMPLATE: schema */files
-  WHERE kind = 'folder'
-  UNION ALL
-  SELECT f.id, fh.root_id
+WITH RECURSIVE direct_totals AS (
+  SELECT f.parent_id AS id, SUM(f.size) AS total
   FROM /* TEMPLATE: schema */files f
-  JOIN folder_hierarchy fh ON f.parent_id = fh.id
-),
-folder_totals AS (
-  SELECT fh.root_id AS id, COALESCE(SUM(f.size), 0)::bigint AS total
-  FROM folder_hierarchy fh
-  JOIN /* TEMPLATE: schema */files f ON f.id = fh.id
   WHERE f.kind = 'file'
     AND f.status = 'active'
-  GROUP BY fh.root_id
+    AND f.parent_id IS NOT NULL
+  GROUP BY f.parent_id
+),
+-- Carry each folder's own total up to its ancestors, so only folders recurse.
+carried AS (
+  SELECT dt.id, dt.total
+  FROM direct_totals dt
+  UNION ALL
+  SELECT f.parent_id, c.total
+  FROM carried c
+  JOIN /* TEMPLATE: schema */files f ON f.id = c.id
+  WHERE f.parent_id IS NOT NULL
+),
+folder_totals AS (
+  SELECT c.id, SUM(c.total)::bigint AS total
+  FROM carried c
+  GROUP BY c.id
 )
 UPDATE /* TEMPLATE: schema */files AS folder
-SET size = COALESCE(desired.total, 0)
+SET size = desired.total
 FROM (
-  SELECT f.id AS id, folder_totals.total AS total
+  SELECT f.id AS id, COALESCE(folder_totals.total, 0)::bigint AS total
   FROM /* TEMPLATE: schema */files AS f
   LEFT JOIN folder_totals ON folder_totals.id = f.id
   WHERE f.kind = 'folder'
 ) AS desired
 WHERE folder.id = desired.id
-  AND (folder.size IS NULL OR folder.size <> desired.total);
+  AND folder.size IS DISTINCT FROM desired.total;

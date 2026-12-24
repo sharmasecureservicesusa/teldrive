@@ -2,6 +2,9 @@ package telegramstore
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,41 +113,55 @@ func TestTelegramRangeReaderBoundsReadAheadBehindSlowChunk(t *testing.T) {
 
 	releaseFirst := make(chan struct{})
 	invoker := &pipelinedDownloadInvoker{
-		started: make(chan int64, 3),
+		started: make(chan int64, 5),
 		releases: map[int64]<-chan struct{}{
 			0: releaseFirst,
 		},
 	}
 	api := tg.NewClient(invoker)
+	// buffers=4, parallel=2 => reorderWindow=min(4, 2*2)=4.
+	// While chunk 0 is stalled, chunks 1..3 may complete into the reorder window,
+	// avoiding head-of-line stalling, while chunk 4 must wait until chunk 0 clears.
 	reader := newTelegramRangeReader(ctx, cancel, 4, 2)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- reader.fill(ctx, api, &tg.InputDocumentFileLocation{}, 0, 3*telegramReadChunk, nil)
+		errCh <- reader.fill(ctx, api, &tg.InputDocumentFileLocation{}, 0, 5*telegramReadChunk, nil)
 	}()
 
 	started := map[int64]bool{}
-	for len(started) < 2 {
+	for len(started) < 4 {
 		select {
 		case offset := <-invoker.started:
 			started[offset] = true
 		case <-time.After(time.Second):
-			t.Fatal("initial Telegram reads did not start")
+			t.Fatalf("expected reorder window chunks 0..3 to start, got %#v", started)
 		}
 	}
-	if !started[0] || !started[telegramReadChunk] {
-		t.Fatalf("initial offsets = %#v", started)
+	for i := range 4 {
+		if !started[int64(i)*telegramReadChunk] {
+			t.Fatalf("missing expected chunk offset %d in %#v", int64(i)*telegramReadChunk, started)
+		}
 	}
 	select {
 	case offset := <-invoker.started:
-		t.Fatalf("read-ahead escaped ordered window while first chunk was stalled: offset %d", offset)
+		t.Fatalf("read-ahead escaped reorder window while first chunk was stalled: offset %d", offset)
 	case <-time.After(50 * time.Millisecond):
 	}
 
 	close(releaseFirst)
+	// Drain at least one chunk from reader.buffers so fill() can emit chunk 4.
+	go func() {
+		buf := make([]byte, telegramReadChunk)
+		for {
+			if _, err := reader.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
 	select {
 	case offset := <-invoker.started:
-		if offset != 2*telegramReadChunk {
-			t.Fatalf("next offset = %d, want %d", offset, 2*telegramReadChunk)
+		if offset != 4*telegramReadChunk {
+			t.Fatalf("next offset = %d, want %d", offset, 4*telegramReadChunk)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("next Telegram read did not start after stalled head completed")
@@ -157,6 +174,7 @@ func TestTelegramRangeReaderBoundsReadAheadBehindSlowChunk(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("fill() did not complete")
 	}
+	reader.finish(nil)
 }
 
 func TestTelegramRangeReaderRetriesTimedOutChunk(t *testing.T) {
@@ -191,6 +209,48 @@ func TestTelegramRangeReaderRetriesRPCTimeout(t *testing.T) {
 	}
 	if got := invoker.calls.Load(); got != 2 {
 		t.Fatalf("download calls = %d, want 2", got)
+	}
+}
+
+func TestTelegramRangeReaderRetriesChunkAfterDroppedConnection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	invoker := &droppedConnectionThenSuccessDownloadInvoker{}
+	api := tg.NewClient(invoker)
+	reader := newTelegramRangeReader(ctx, cancel, 2, 1)
+	reader.attempts = 2
+
+	if err := reader.fill(ctx, api, &tg.InputDocumentFileLocation{}, 0, telegramReadAlign, nil); err != nil {
+		t.Fatalf("fill() error = %v", err)
+	}
+	if got := invoker.calls.Load(); got != 2 {
+		t.Fatalf("download calls = %d, want 2", got)
+	}
+}
+
+func TestTelegramRangeReaderReportsCancellationItDidNotCause(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	reader := newTelegramRangeReader(ctx, cancel, 2, 1)
+	reader.finish(fmt.Errorf("download Telegram document chunk at 0: %w", context.Canceled))
+
+	_, err := reader.Read(make([]byte, 1))
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+		t.Fatalf("Read() error = %v, want an error that is not EOF or a cancellation", err)
+	}
+}
+
+func TestTelegramRangeReaderEndsCleanlyWhenConsumerCancels(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	reader := newTelegramRangeReader(ctx, cancel, 2, 1)
+	cancel()
+	reader.finish(fmt.Errorf("download Telegram document chunk at 0: %w", context.Canceled))
+
+	_, err := reader.Read(make([]byte, 1))
+	if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Read() error = %v, want EOF or a cancellation", err)
 	}
 }
 
@@ -278,6 +338,20 @@ func (i *rpcTimeoutThenSuccessDownloadInvoker) Invoke(_ context.Context, input b
 	request := input.(*tg.UploadGetFileRequest)
 	if i.calls.Add(1) == 1 {
 		return tgerr.New(-503, "Timeout")
+	}
+	box := output.(*tg.UploadFileBox)
+	box.File = &tg.UploadFile{Bytes: make([]byte, request.Limit)}
+	return nil
+}
+
+type droppedConnectionThenSuccessDownloadInvoker struct {
+	calls atomic.Int32
+}
+
+func (i *droppedConnectionThenSuccessDownloadInvoker) Invoke(_ context.Context, input bin.Encoder, output bin.Decoder) error {
+	request := input.(*tg.UploadGetFileRequest)
+	if i.calls.Add(1) == 1 {
+		return fmt.Errorf("invoke pool: rpcDoRequest: engine forcibly closed: %w", context.Canceled)
 	}
 	box := output.(*tg.UploadFileBox)
 	box.File = &tg.UploadFile{Bytes: make([]byte, request.Limit)}
