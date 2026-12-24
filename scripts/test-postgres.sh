@@ -7,10 +7,17 @@ user="teldrive"
 password="teldrive"
 database="teldrive_test"
 
-if command -v podman >/dev/null 2>&1; then
+# The Nix dev shell ships Podman, but GitHub-hosted runners cannot create
+# /var/lib/containers. A binary that cannot talk to its storage should not
+# hide the Docker daemon those runners already provide.
+if command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; then
   runtime=podman
 elif command -v docker >/dev/null 2>&1; then
   runtime=docker
+elif command -v podman >/dev/null 2>&1; then
+  echo "podman is installed but cannot access container storage, and docker is not available" >&2
+  podman info >&2 || true
+  exit 1
 else
   echo "podman or docker is required" >&2
   exit 1
