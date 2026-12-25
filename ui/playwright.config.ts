@@ -5,12 +5,10 @@ const externalBaseURL = process.env.PLAYWRIGHT_BASE_URL ?? process.env.TELDRIVE_
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
-  // GitHub runners share one Vite dev server. Eight workers make multi-page
-  // tests spend the whole 60s budget inside page.goto.
-  workers: process.env.CI ? 4 : 8,
+  workers: 8,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
-  timeout: process.env.CI ? 180_000 : 60_000,
+  timeout: 60_000,
   reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
   expect: {
     toHaveScreenshot: { animations: "disabled", maxDiffPixelRatio: 0.01 },

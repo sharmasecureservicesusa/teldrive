@@ -345,19 +345,14 @@ test("settings navigation separates appearance, reader and player controls", asy
     return route.fulfill({ status: 404, json: {} });
   });
   await installPreferencesApi(page);
-  const documentCache = page.getByRole("switch", {
-    name: "Keep documents in this browser",
-    exact: true,
-  });
-  const embeddedTracks = page.getByRole("switch", {
-    name: "Read tracks from the file",
-    exact: true,
-  });
-
   await page.goto("/settings/appearance");
   await expect(page.getByRole("button", { name: "Light", exact: true })).toBeVisible();
-  await expect(documentCache).toHaveCount(0);
-  await expect(embeddedTracks).toHaveCount(0);
+  await expect(page.getByRole("slider", { name: "PDF page brightness", exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("switch", { name: "Read tracks from the file", exact: true }),
+  ).toHaveCount(0);
 
   async function navigate(name: string) {
     if (isMobile)
@@ -370,17 +365,28 @@ test("settings navigation separates appearance, reader and player controls", asy
 
   await navigate("Reader");
   await expect(page).toHaveURL(/\/settings\/reader$/);
-  await expect(documentCache).toBeVisible();
-  await expect(embeddedTracks).toHaveCount(0);
+  await expect(
+    page.getByRole("switch", { name: "Keep documents in this browser", exact: true }),
+  ).toBeVisible();
+  // PDF brightness is adjusted in the reader itself, not on this settings page.
+  await expect(page.getByRole("slider", { name: "PDF page brightness", exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("switch", { name: "Read tracks from the file", exact: true }),
+  ).toHaveCount(0);
 
   await navigate("Player");
   await expect(page).toHaveURL(/\/settings\/player$/);
-  await expect(embeddedTracks).toBeVisible();
-  await expect(documentCache).toHaveCount(0);
+  await expect(
+    page.getByRole("switch", { name: "Read tracks from the file", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("slider", { name: "PDF page brightness", exact: true })).toHaveCount(
+    0,
+  );
   await navigate("Appearance");
   await expect(page).toHaveURL(/\/settings\/appearance$/);
   await expect(page.getByRole("button", { name: "Light", exact: true })).toBeVisible();
-  await expect(documentCache).toHaveCount(0);
 });
 
 test("appearance applies light tokens and persists across reloads", async ({ page }) => {

@@ -14,17 +14,18 @@ const preferencePartSizeStep = 16 << 20
 // PreferencesUpdate lists the preference fields to change; nil fields keep
 // their stored value.
 type PreferencesUpdate struct {
-	Captions             *CaptionPreferencesUpdate
-	UploadEncryption     *bool
-	UploadConflictPolicy *sqlcgen.NameConflictPolicy
-	UploadConcurrency    *int32
-	UploadPartSize       *int64
-	FileSort             *string
-	FileOrder            *string
-	FileThumbnails       *bool
-	FileThumbnailWidth   *int32
-	Theme                *string
-	Locale               *string
+	Captions                    *CaptionPreferencesUpdate
+	UploadEncryption            *bool
+	UploadConflictPolicy        *sqlcgen.NameConflictPolicy
+	UploadConcurrency           *int32
+	UploadPartSize              *int64
+	FileSort                    *string
+	FileOrder                   *string
+	FileThumbnails              *bool
+	FileThumbnailWidth          *int32
+	FileShowEncryptionIndicator *bool
+	Theme                       *string
+	Locale                      *string
 	// EmbeddedTracks lets the player read the audio tracks and subtitles stored inside files.
 	EmbeddedTracks *bool
 	// EmbeddedTracksOnShares does the same on the user's public shares; the update keeps it off
@@ -153,6 +154,7 @@ func (u PreferencesUpdate) documentPatch() map[string]any {
 	putPreference(files, "order", u.FileOrder)
 	putPreference(files, "thumbnails", u.FileThumbnails)
 	putPreference(files, "thumbnailWidth", u.FileThumbnailWidth)
+	putPreference(files, "showEncryptionIndicator", u.FileShowEncryptionIndicator)
 	putPreference(appearance, "theme", u.Theme)
 	putPreference(appearance, "locale", u.Locale)
 	putPreference(appearance, "embeddedTracks", u.EmbeddedTracks)
@@ -186,6 +188,6 @@ func (u PreferencesUpdate) valid() bool {
 		(u.UploadPartSize == nil || (*u.UploadPartSize >= preferencePartSizeStep && *u.UploadPartSize <= 2<<30 && *u.UploadPartSize%preferencePartSizeStep == 0)) &&
 		(u.UploadConflictPolicy == nil || *u.UploadConflictPolicy == "fail" || *u.UploadConflictPolicy == "rename" || *u.UploadConflictPolicy == "replace") &&
 		choice(u.FileSort, "name", "updatedAt", "size") && choice(u.FileOrder, "asc", "desc") &&
-		choice(u.Theme, "system", "light", "dark") && choice(u.Locale, "en", "es", "pt-BR", "ru", "fr", "de", "zh-CN") &&
+		choice(u.Theme, "system", "light", "dark") && choice(u.Locale, "en", "es", "pt-BR", "ru", "fr", "de", "zh-CN", "ko") &&
 		(u.Captions == nil || u.Captions.valid())
 }

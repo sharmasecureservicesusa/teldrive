@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	varccache "github.com/tgdrive/varc/cache"
 
+	"github.com/tgdrive/teldrive/v2/internal/cache"
 	"github.com/tgdrive/teldrive/v2/internal/contentcrypto"
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
@@ -38,11 +40,17 @@ type PartSizeBatchBackfiller interface {
 	UpdatePartSizesMany(context.Context, uuid.UUID, map[int32][2]int64) error
 }
 
+const (
+	partNonceCacheTTL     = 24 * time.Hour
+	maxDiscardForwardSeek = 256 << 10
+)
+
 type Downloader struct {
-	catalog FileCatalog
-	storage telegramstore.Storage
-	keys    KeyProvider
-	cache   *varccache.Cache
+	catalog     FileCatalog
+	storage     telegramstore.Storage
+	keys        KeyProvider
+	cache       *varccache.Cache
+	globalCache cache.Cacher
 }
 
 func NewDownloader(catalog FileCatalog, storage telegramstore.Storage, keys KeyProvider) *Downloader {
@@ -52,6 +60,12 @@ func NewDownloader(catalog FileCatalog, storage telegramstore.Storage, keys KeyP
 // WithCache configures an application-owned sparse read cache before serving requests.
 func (d *Downloader) WithCache(cache *varccache.Cache) *Downloader {
 	d.cache = cache
+	return d
+}
+
+// WithGlobalCache configures the shared in-memory cache for derived encryption keys and part nonces.
+func (d *Downloader) WithGlobalCache(c cache.Cacher) *Downloader {
+	d.globalCache = c
 	return d
 }
 
@@ -111,9 +125,6 @@ func (d *Downloader) Open(ctx context.Context, request DownloadRequest) (*Downlo
 }
 
 func (d *Downloader) openOrigin(ctx context.Context, request DownloadRequest) (*Download, error) {
-	if request.Attachment {
-		ctx = telegramstore.WithAttachmentDownload(ctx)
-	}
 	file, err := d.catalog.Get(ctx, request.UserID, request.FileID)
 	if err != nil {
 		return nil, err
@@ -124,6 +135,13 @@ func (d *Downloader) openOrigin(ctx context.Context, request DownloadRequest) (*
 	parts, err := d.catalog.Parts(ctx, request.UserID, request.FileID)
 	if err != nil {
 		return nil, err
+	}
+	return d.openOriginWithParts(ctx, request, file, parts, "")
+}
+
+func (d *Downloader) openOriginWithParts(ctx context.Context, request DownloadRequest, file *sqlcgen.File, parts []*sqlcgen.FilePart, preparedKey string) (*Download, error) {
+	if request.Attachment {
+		ctx = telegramstore.WithAttachmentDownload(ctx)
 	}
 	session, err := d.openDownloadSession(ctx, request.UserID)
 	if err != nil {
@@ -152,8 +170,8 @@ func (d *Downloader) openOrigin(ctx context.Context, request DownloadRequest) (*
 		}, nil
 	}
 
-	var encryptionKey string
-	if file.Encryption {
+	encryptionKey := preparedKey
+	if file.Encryption && encryptionKey == "" {
 		if d.keys == nil || !file.EncryptionKeyVersion.Valid {
 			return nil, ErrEncryptionKey
 		}
@@ -174,6 +192,7 @@ func (d *Downloader) openOrigin(ctx context.Context, request DownloadRequest) (*
 			parts:        segments,
 			length:       length,
 			key:          encryptionKey,
+			globalCache:  d.globalCache,
 		}, File: file,
 		Offset: request.Offset, Length: length, TotalSize: file.Size.Int64,
 		ContentType: contentType, ETag: etag,
@@ -267,11 +286,13 @@ type downloadReader struct {
 	parts        []downloadSegment
 	length       int64
 	key          string
+	globalCache  cache.Cacher
 
-	mu     sync.Mutex
-	pos    int64
-	closed bool
-	reader io.ReadCloser
+	mu             sync.Mutex
+	pos            int64
+	closed         bool
+	reader         io.ReadCloser
+	prefetchedPart int
 }
 
 func (r *downloadReader) Read(p []byte) (int, error) {
@@ -286,7 +307,7 @@ func (r *downloadReader) Read(p []byte) (int, error) {
 	read := 0
 	for read < len(p) && r.pos < r.length {
 		if r.reader == nil {
-			segment, segmentStart, err := r.segmentAt(r.pos)
+			segment, segmentIdx, segmentStart, err := r.segmentAtIndex(r.pos)
 			if err != nil {
 				return read, err
 			}
@@ -294,6 +315,13 @@ func (r *downloadReader) Read(p []byte) (int, error) {
 			r.reader, err = r.openPartReader(segment, segment.offset+segmentOffset, segment.length-segmentOffset)
 			if err != nil {
 				return read, err
+			}
+			if nextIdx := segmentIdx + 1; nextIdx < len(r.parts) && nextIdx > r.prefetchedPart {
+				r.prefetchedPart = nextIdx
+				if prefetcher, ok := r.session.(telegramstore.PartPrefetcher); ok {
+					nextPart := r.parts[nextIdx].part
+					prefetcher.PrefetchPart(r.ctx, nextPart.ChannelID, nextPart.MessageID)
+				}
 			}
 		}
 		n, err := r.reader.Read(p[read:])
@@ -384,7 +412,21 @@ func (r *downloadReader) Seek(offset int64, whence int) (int64, error) {
 	if abs > r.length {
 		abs = r.length
 	}
+	if abs == r.pos {
+		return r.pos, nil
+	}
 	if r.reader != nil {
+		delta := abs - r.pos
+		if delta > 0 && delta <= maxDiscardForwardSeek {
+			curSeg, _, curStart, err := r.segmentAtIndex(r.pos)
+			if err == nil && abs <= curStart+curSeg.length {
+				discarded, discardErr := io.CopyN(io.Discard, r.reader, delta)
+				if discardErr == nil && discarded == delta {
+					r.pos = abs
+					return r.pos, nil
+				}
+			}
+		}
 		_ = r.reader.Close()
 		r.reader = nil
 	}
@@ -411,15 +453,20 @@ func (r *downloadReader) Close() error {
 }
 
 func (r *downloadReader) segmentAt(off int64) (downloadSegment, int64, error) {
+	segment, _, start, err := r.segmentAtIndex(off)
+	return segment, start, err
+}
+
+func (r *downloadReader) segmentAtIndex(off int64) (downloadSegment, int, int64, error) {
 	var start int64
-	for _, segment := range r.parts {
+	for idx, segment := range r.parts {
 		end := start + segment.length
 		if off < end {
-			return segment, start, nil
+			return segment, idx, start, nil
 		}
 		start = end
 	}
-	return downloadSegment{}, 0, io.EOF
+	return downloadSegment{}, -1, 0, io.EOF
 }
 
 func (r *downloadReader) readSegmentAt(p []byte, segment downloadSegment, off int64) (int, error) {
@@ -443,16 +490,39 @@ func (r *downloadReader) openPartReader(segment downloadSegment, partOffset, spa
 		if !segment.part.Salt.Valid || segment.part.Salt.String == "" {
 			return nil, ErrCorruptPartLayout
 		}
-		cipher, cipherErr := contentcrypto.NewCipher(r.key, segment.part.Salt.String)
+		cipher, cipherErr := contentcrypto.NewCipherWithCache(r.ctx, r.key, segment.part.Salt.String, r.globalCache)
 		if cipherErr != nil {
 			return nil, fmt.Errorf("create part cipher: %w", cipherErr)
 		}
-		reader, err = cipher.DecryptDataSeek(r.ctx, func(openCtx context.Context, offset, limit int64) (io.ReadCloser, error) {
+		openRange := func(openCtx context.Context, offset, limit int64) (io.ReadCloser, error) {
 			return r.session.OpenRange(openCtx, telegramstore.RangeRequest{
 				UserID: r.userID, ChannelID: segment.part.ChannelID, MessageID: segment.part.MessageID,
 				Offset: offset, Length: limit,
 			})
-		}, partOffset, span)
+		}
+		if r.globalCache != nil {
+			nonceKey := cache.Key("contentcrypto", "nonce", segment.part.ChannelID, segment.part.MessageID)
+			reader, err = cipher.DecryptDataSeekWithNonceCache(
+				r.ctx,
+				openRange,
+				partOffset,
+				span,
+				func() ([24]byte, bool) {
+					var raw []byte
+					if err := r.globalCache.Get(r.ctx, nonceKey, &raw); err != nil || len(raw) != 24 {
+						return [24]byte{}, false
+					}
+					var n [24]byte
+					copy(n[:], raw)
+					return n, true
+				},
+				func(n [24]byte) {
+					_ = r.globalCache.Set(r.ctx, nonceKey, n[:], partNonceCacheTTL)
+				},
+			)
+		} else {
+			reader, err = cipher.DecryptDataSeek(r.ctx, openRange, partOffset, span)
+		}
 	} else {
 		reader, err = r.session.OpenRange(r.ctx, telegramstore.RangeRequest{
 			UserID: r.userID, ChannelID: segment.part.ChannelID, MessageID: segment.part.MessageID,

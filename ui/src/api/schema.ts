@@ -1711,11 +1711,13 @@ export interface components {
              * @description Standard-density image width; high-DPI images use twice this width. Default 208.
              */
             thumbnailWidth: number;
+            /** @description Show a lock icon next to encrypted files in list and grid views. Enabled by default. */
+            showEncryptionIndicator: boolean;
         };
         /** @enum {string} */
         ThemePreference: "system" | "light" | "dark";
         /** @enum {string} */
-        InterfaceLocale: "en" | "es" | "pt-BR" | "ru" | "fr" | "de" | "zh-CN";
+        InterfaceLocale: "en" | "es" | "pt-BR" | "ru" | "fr" | "de" | "zh-CN" | "ko";
         AppearancePreferences: {
             theme: components["schemas"]["ThemePreference"];
             /** @description Interface language; absent until the user picks one, so clients fall back to browser detection. */
@@ -1785,6 +1787,7 @@ export interface components {
             thumbnails?: boolean;
             /** Format: int32 */
             thumbnailWidth?: number;
+            showEncryptionIndicator?: boolean;
         };
         AppearancePreferencesUpdate: {
             theme?: components["schemas"]["ThemePreference"];
@@ -2547,6 +2550,8 @@ export interface components {
         "FileListQuery.order": components["schemas"]["SortOrder"];
         /** @description Restrict results to the authenticated user's bookmarked files and folders. */
         "FileListQuery.bookmarked": boolean;
+        /** @description Restrict results by encryption: true for encrypted items only, false for non-encrypted items only. Absent returns both. */
+        "FileListQuery.encrypted": boolean;
         OptionalIfMatchHeader: components["schemas"]["ETag"];
         "FileContentRequestOptions.range": string;
         "FileContentRequestOptions.ifNoneMatch": components["schemas"]["ETag"];
@@ -4572,6 +4577,8 @@ export interface operations {
                 order?: components["parameters"]["FileListQuery.order"];
                 /** @description Restrict results to the authenticated user's bookmarked files and folders. */
                 bookmarked?: components["parameters"]["FileListQuery.bookmarked"];
+                /** @description Restrict results by encryption: true for encrypted items only, false for non-encrypted items only. Absent returns both. */
+                encrypted?: components["parameters"]["FileListQuery.encrypted"];
             };
             header?: never;
             path?: never;

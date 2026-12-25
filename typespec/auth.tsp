@@ -138,6 +138,7 @@ enum InterfaceLocale {
   fr: "fr",
   de: "de",
   zhCN: "zh-CN",
+  ko: "ko",
 }
 
 model UploadPreferences {
@@ -187,6 +188,8 @@ model FileBrowserPreferences {
   @minValue(64)
   @maxValue(1024)
   thumbnailWidth: int32;
+  /** Show a lock icon next to encrypted files in list and grid views. Enabled by default. */
+  showEncryptionIndicator: boolean;
 }
 
 model FileBrowserPreferencesUpdate {
@@ -196,6 +199,7 @@ model FileBrowserPreferencesUpdate {
   @minValue(64)
   @maxValue(1024)
   thumbnailWidth?: int32;
+  showEncryptionIndicator?: boolean;
 }
 
 model AppearancePreferences {

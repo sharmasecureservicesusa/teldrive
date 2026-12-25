@@ -6,13 +6,18 @@ import (
 	"crypto/aes"
 	gocipher "crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/nacl/secretbox"
 	"golang.org/x/crypto/scrypt"
+
+	"github.com/tgdrive/teldrive/v2/internal/cache"
 )
 
 const (
@@ -69,10 +74,21 @@ func NewCipher(password, salt string) (*Cipher, error) {
 	return NewCipherWithRand(password, salt, rand.Reader)
 }
 
+// NewCipherWithCache creates a compatible TelDrive cipher using the global cache
+// to avoid repeating scrypt key derivation across opens of the same part.
+func NewCipherWithCache(ctx context.Context, password, salt string, c cache.Cacher) (*Cipher, error) {
+	return newCipherWithRandAndCache(ctx, password, salt, rand.Reader, c)
+}
+
 // NewCipherWithRand creates a compatible TelDrive cipher using the supplied
-// entropy source. Production callers should use NewCipher; the explicit source
-// makes compatibility tests deterministic without weakening production nonce generation.
+// entropy source. Production callers should use NewCipher or NewCipherWithCache;
+// the explicit source makes compatibility tests deterministic without weakening
+// production nonce generation.
 func NewCipherWithRand(password, salt string, random io.Reader) (*Cipher, error) {
+	return newCipherWithRandAndCache(context.Background(), password, salt, random, nil)
+}
+
+func newCipherWithRandAndCache(ctx context.Context, password, salt string, random io.Reader, globalCache cache.Cacher) (*Cipher, error) {
 	if random == nil {
 		return nil, errors.New("random source is required")
 	}
@@ -82,24 +98,57 @@ func NewCipherWithRand(password, salt string, random io.Reader) (*Cipher, error)
 	c.buffers.New = func() any {
 		return new([blockSize]byte)
 	}
-	err := c.Key(password, salt)
+	err := c.keyWithCache(ctx, password, salt, globalCache)
 	if err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
-func (c *Cipher) Key(password, salt string) (err error) {
+const (
+	derivedKeySize     = 32 + 32 + nameCipherBlockSize
+	derivedKeyCacheTTL = 24 * time.Hour
+)
+
+func derivedKeyCacheKey(password, salt string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(password))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(salt))
+	return cache.Key("contentcrypto", "key", hex.EncodeToString(h.Sum(nil)))
+}
+
+func (c *Cipher) Key(password, salt string) error {
+	return c.keyWithCache(context.Background(), password, salt, nil)
+}
+
+func (c *Cipher) keyWithCache(ctx context.Context, password, salt string, globalCache cache.Cacher) (err error) {
 	const keySize = len(c.dataKey) + len(c.nameKey) + len(c.nameTweak)
-	saltBytes := []byte(salt)
-	key, err := scrypt.Key([]byte(password), saltBytes, 16384, 8, 1, keySize)
-	if err != nil {
-		return err
+	derive := func() ([]byte, error) {
+		return scrypt.Key([]byte(password), []byte(salt), 16384, 8, 1, keySize)
+	}
+	var derived []byte
+	if globalCache != nil {
+		derived, err = cache.Fetch(ctx, globalCache, derivedKeyCacheKey(password, salt), derivedKeyCacheTTL, derive)
+		if err != nil {
+			return err
+		}
+		if len(derived) != keySize {
+			derived, err = derive()
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		derived, err = derive()
+		if err != nil {
+			return err
+		}
 	}
 
-	copy(c.dataKey[:], key)
-	copy(c.nameKey[:], key[len(c.dataKey):])
-	copy(c.nameTweak[:], key[len(c.dataKey)+len(c.nameKey):])
+	copy(c.dataKey[:], derived[:])
+	copy(c.nameKey[:], derived[len(c.dataKey):])
+	copy(c.nameTweak[:], derived[len(c.dataKey)+len(c.nameKey):])
 
 	c.block, err = aes.NewCipher(c.nameKey[:])
 	return err
@@ -295,20 +344,51 @@ func (c *Cipher) newDecrypter(rc io.ReadCloser) (*decrypter, error) {
 }
 
 func (c *Cipher) newDecrypterSeek(ctx context.Context, open OpenRangeSeek, offset, limit int64) (fh *decrypter, err error) {
+	return c.newDecrypterSeekWithNonceCache(ctx, open, offset, limit, nil, nil)
+}
+
+func (c *Cipher) newDecrypterSeekWithNonceCache(
+	ctx context.Context,
+	open OpenRangeSeek,
+	offset, limit int64,
+	getNonce func() ([fileNonceSize]byte, bool),
+	setNonce func([fileNonceSize]byte),
+) (fh *decrypter, err error) {
+	if offset > 0 && getNonce != nil {
+		if cachedNonce, ok := getNonce(); ok {
+			fh = &decrypter{
+				c:            c,
+				buf:          c.getBlock(),
+				readBuf:      c.getBlock(),
+				limit:        -1,
+				open:         open,
+				ctx:          ctx,
+				nonce:        nonce(cachedNonce),
+				initialNonce: nonce(cachedNonce),
+			}
+			if _, err = fh.RangeSeek(ctx, offset, io.SeekStart, limit); err == nil {
+				return fh, nil
+			}
+			fh.Close()
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			fh = nil
+			err = nil
+		}
+	}
+
 	var rc io.ReadCloser
 	doRangeSeek := false
 	setLimit := false
 
 	if offset == 0 && limit < 0 {
-
 		rc, err = open(ctx, 0, -1)
 	} else if offset == 0 {
-
 		_, underlyingLimit, _, _ := calculateUnderlying(offset, limit)
 		rc, err = open(ctx, 0, int64(fileHeaderSize)+underlyingLimit)
 		setLimit = true
 	} else {
-
 		rc, err = open(ctx, 0, int64(fileHeaderSize))
 		doRangeSeek = true
 	}
@@ -319,6 +399,9 @@ func (c *Cipher) newDecrypterSeek(ctx context.Context, open OpenRangeSeek, offse
 	fh, err = c.newDecrypter(rc)
 	if err != nil {
 		return nil, err
+	}
+	if setNonce != nil {
+		setNonce([fileNonceSize]byte(fh.initialNonce))
 	}
 	fh.open = open
 	fh.ctx = ctx
@@ -354,6 +437,9 @@ func (fh *decrypter) fillBuffer() (err error) {
 	if !ok {
 		for i := range (*fh.buf)[:n] {
 			(*fh.buf)[i] = 0
+		}
+		if err != nil && err != io.EOF {
+			return err
 		}
 		return ErrorAuthentication
 	}
@@ -446,6 +532,9 @@ func (fh *decrypter) RangeSeek(ctx context.Context, offset int64, whence int, li
 		return 0, fh.finish(fmt.Errorf("couldn't reopen file with offset and limit: %w", err))
 	}
 
+	if fh.rc != nil {
+		_ = fh.rc.Close()
+	}
 	fh.rc = rc
 
 	err = fh.fillBuffer()
@@ -529,6 +618,24 @@ func (c *Cipher) DecryptData(rc io.ReadCloser) (io.ReadCloser, error) {
 
 func (c *Cipher) DecryptDataSeek(ctx context.Context, open OpenRangeSeek, offset, limit int64) (ReadSeekCloser, error) {
 	out, err := c.newDecrypterSeek(ctx, open, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DecryptDataSeekWithNonceCache behaves like DecryptDataSeek, but consults
+// getNonce when offset > 0 to skip fetching the 34-byte encrypted file header
+// on repeated range opens, and records the initial nonce via setNonce whenever
+// a header is read from the underlying stream.
+func (c *Cipher) DecryptDataSeekWithNonceCache(
+	ctx context.Context,
+	open OpenRangeSeek,
+	offset, limit int64,
+	getNonce func() ([24]byte, bool),
+	setNonce func([24]byte),
+) (ReadSeekCloser, error) {
+	out, err := c.newDecrypterSeekWithNonceCache(ctx, open, offset, limit, getNonce, setNonce)
 	if err != nil {
 		return nil, err
 	}

@@ -165,7 +165,7 @@ func TestRuntimeResetPeriodicJobsRestoresDefaults(t *testing.T) {
 	if job := resetByID[folderSizeRollupPeriodicID]; job.Schedule.CronExpression != folderSizeRollupDefaultCron || len(job.Args) != 0 {
 		t.Fatalf("reset folder size rollup job = %#v", job)
 	}
-	if job := resetByID[botHealthPeriodicID]; job.Schedule.CronExpression != botHealthDefaultCron {
+	if job := resetByID[botHealthPeriodicID]; job.Schedule.CronExpression != botHealthDefaultCron || len(job.Args) != 0 {
 		t.Fatalf("reset bot health job = %#v", job)
 	}
 
