@@ -1,15 +1,6 @@
 name: Update Nix release pins
 
-on:
-  release:
-    types: [published]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Release version (leave empty for latest published release)
-        required: false
-        type: string
-
+on: workflow_dispatch
 permissions:
   contents: write
 
