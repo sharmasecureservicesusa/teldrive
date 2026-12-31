@@ -1,18 +1,6 @@
 name: Publish dev image
 
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "**"
-      - "!docs/**"
-      - "!**/*.md"
-      - "!**/*.mdx"
-      - "!.github/workflows/**"
-      - ".github/workflows/dev-image.yml"
-
+on: workflow_dispatch
 concurrency:
   group: publish-dev-image
   cancel-in-progress: true
