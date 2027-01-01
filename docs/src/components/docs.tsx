@@ -1,7 +1,8 @@
+import { useMemo, type ReactNode } from 'react';
 import { DocsLayout } from 'fumadocs-ui/layouts/docs';
 import { DocsPage, type DocsPageProps } from 'fumadocs-ui/layouts/docs/page';
-import type { Root } from 'fumadocs-core/page-tree';
-import type { ReactNode } from 'react';
+import { findNeighbour, type Root } from 'fumadocs-core/page-tree';
+import { deserializePageTree, type SerializedPageTree } from 'fumadocs-core/source/client';
 import { navigate } from 'astro:transitions/client';
 import { RootProvider } from 'fumadocs-ui/provider/astro';
 import type { AstroProviderProps } from 'fumadocs-core/framework/astro';
@@ -14,12 +15,21 @@ export function Docs({
   params,
   page,
 }: {
-  tree: Root;
+  tree: Root | SerializedPageTree;
   children: ReactNode;
   pathname: string;
   params: AstroProviderProps['params'];
   page?: DocsPageProps;
 }) {
+  const resolvedTree = useMemo(
+    () => (typeof tree === 'object' && '$fumadocs_loader' in tree ? deserializePageTree(tree) : tree),
+    [tree],
+  );
+  const neighbours = useMemo(
+    () => findNeighbour(resolvedTree, pathname.replace(/\/$/, '') || '/'),
+    [resolvedTree, pathname],
+  );
+
   return (
     <RootProvider
       pathname={pathname}
@@ -29,7 +39,7 @@ export function Docs({
       search={{ SearchDialog }}
     >
       <DocsLayout
-        tree={tree}
+        tree={resolvedTree}
         githubUrl="https://github.com/tgdrive/teldrive"
         themeSwitch={{ enabled: true }}
         nav={{
@@ -40,7 +50,9 @@ export function Docs({
           defaultOpenLevel: 0,
         }}
       >
-        <DocsPage {...page}>{children}</DocsPage>
+        <DocsPage footer={{ items: neighbours }} {...page}>
+          {children}
+        </DocsPage>
       </DocsLayout>
     </RootProvider>
   );
